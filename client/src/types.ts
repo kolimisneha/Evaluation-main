@@ -27,6 +27,8 @@ export interface Message {
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;
+	/** set when the sender changed the text after sending */
+	editedAt?: string | null;
 }
 
 export interface Partner extends User {

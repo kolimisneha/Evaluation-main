@@ -72,6 +72,11 @@ export const useChatInbox = (openChatId?: string) => {
 		socket?.emit(looking ? 'messages_read' : 'message_delivered', { chatId: msg.chat, messageIds: [msg._id] });
 	});
 
+	// the text of a message changed: if it is the one shown in the list, the preview changes with it
+	useSocketEvent<Message>('messageEdited', (msg) =>
+		update((chats) => chats.map((c) => (c._id === msg.chat && c.lastMessage?._id === msg._id ? { ...c, lastMessage: { ...c.lastMessage, content: msg.content } } : c)))
+	);
+
 	// ticks of my last message in a chat changed
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', ({ chatId, messageIds, status }) =>
 		update((chats) =>

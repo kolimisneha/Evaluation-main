@@ -32,4 +32,11 @@ export const makeMessageId = () => {
 	return timestamp + random;
 };
 
+/** Same number as the server's EDIT_WINDOW_MS. The server enforces it; this only decides whether to offer "Edit". */
+export const EDIT_WINDOW_MS = 15 * 60 * 1000;
+
+/** Can I still offer "Edit" for this message? Only my own, already sent, with text, and not older than 15 minutes. */
+export const canEditMessage = (m: Message, me: string, now = Date.now()) =>
+	m.sender === me && m.status !== 'sending' && m.status !== 'failed' && !!m.content && now - timeOf(m) <= EDIT_WINDOW_MS;
+
 export const previewOf = (content?: string, hasAttachments?: boolean) => content || (hasAttachments ? '📎 Attachment' : '');
