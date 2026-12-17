@@ -5,7 +5,8 @@ const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, editMessage } = require('../services/messageService');
+const HttpError = require('../utils/httpError');
 
 const MAX_LENGTH = 4000;
 
@@ -17,11 +18,13 @@ const partnerIdsOf = async (userId) => {
 /**
  * Socket events (client -> server)
  *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
+ *   editMessage { chatId, messageId, message }  change the text of my own message (15 minutes); ack { ok, error? }
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
+ *   messageEdited                             the message DTO with its new text and `editedAt` (to both people)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
@@ -63,6 +66,24 @@ const setupSocket = (httpServer) => {
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);
 				reply({ ok: false, error: 'Could not send the message' });
+			}
+		});
+
+		socket.on('editMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const content = String(payload.message ?? '').trim();
+				if (!content) return reply({ ok: false, error: 'Message is empty' });
+				if (content.length > MAX_LENGTH) return reply({ ok: false, error: `Message is too long (max ${MAX_LENGTH} characters)` });
+				const chat = await findChatFor(payload.chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				await editMessage({ chat, userId: me, messageId: payload.messageId, content });
+				reply({ ok: true });
+			} catch (err) {
+				// Rule violations (not yours, too old, ...) carry a message that is safe to show; anything else is ours to log
+				if (err instanceof HttpError) return reply({ ok: false, error: err.message });
+				console.error('[socket] editMessage failed:', err.message);
+				reply({ ok: false, error: 'Could not edit the message' });
 			}
 		});
 
