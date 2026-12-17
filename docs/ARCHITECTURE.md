@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`), editedAt (null until the text is edited) |
 
 ## Sending a message
 
@@ -46,6 +46,24 @@ sender app                              server                                  
 - **Status only moves forward** (`sent < delivered < read`). On the server `advanceStatus` filters on this; on the client `mergeMessages` does.
 - If the receiver was offline, their messages become `delivered` when they connect.
 
+## Editing a message
+
+```
+sender app                              server                                  receiver app
+ 1. Edit -> text goes back in the box
+ 2. emit editMessage {chatId,messageId,message} ─►
+                                          sender must be in the chat AND the author of the message,
+                                          message must have text and be at most 15 minutes old
+                                          saves content + editedAt (ticks and lastActivityAt are not touched)
+                      ◄─ messageEdited ───  to the sender's apps (all of them)
+                                          ───────── messageEdited ─────────────►  shows new text + "edited"
+```
+
+- The rule lives on the server (`EDIT_WINDOW_MS` in `messageService.js`). The client has the same number only to hide the "Edit" menu item.
+- Saving the same text again is not an edit: no `editedAt`, no event.
+- The message is looked up **inside the chat that was named**, so a message id from another chat is "not found".
+- The chat list preview follows an edit of its last message: live through `messageEdited` (`useChatInbox`), after a reload through `listChats` (it reads `content`).
+
 ## Socket events
 
 Client → server
@@ -53,6 +71,7 @@ Client → server
 | Event | Payload | Notes |
 | --- | --- | --- |
 | `newMessage` | `{ chatId, message, _id }` + ack `{ ok, error? }` | text only; attachments go through REST |
+| `editMessage` | `{ chatId, messageId, message }` + ack `{ ok, error? }` | own messages only, within 15 minutes; `error` is safe to show |
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |
@@ -63,6 +82,7 @@ Server → client
 | --- | --- | --- |
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
+| `messageEdited` | message DTO (new `content`, `editedAt`) | both people, and every open app of the sender |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |

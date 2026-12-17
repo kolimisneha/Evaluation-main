@@ -1,6 +1,6 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, ChevronDown, Clock, LoaderCircle } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
+import { MdArrowBack, MdAttachFile, MdCheck, MdClose, MdDelete, MdEdit, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '~/components/ui/button';
@@ -14,9 +14,10 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { canEditMessage } from '~/utils/messages';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -26,7 +27,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, editMessage, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -174,7 +175,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 
 	const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
 		const files = Array.from(e.clipboardData?.files || []);
-		if (files.length === 0) return;
+		if (files.length === 0 || editing) return;
 		e.preventDefault();
 		const room = Math.max(0, MAX_STAGED - stagedFiles.length);
 		if (files.length > room) toast.info(`You can send up to ${MAX_STAGED} files at a time.`);
@@ -206,7 +207,48 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		if (others.length) sendFiles(others, 'Files');
 	};
 
+	// ---- Editing one of my messages: the text goes back into the message box, Save sends the change ----
+	// `draft` is what I had typed before, so Cancel gives it back
+	const [editing, setEditing] = useState<{ id: string; original: string; draft: string } | null>(null);
+	const [savingEdit, setSavingEdit] = useState(false);
+	// "Edit" disappears 15 minutes after sending even if nothing else happens on screen, so the clock is ticked here
+	const [now, setNow] = useState(() => Date.now());
+	useEffect(() => {
+		const timer = setInterval(() => setNow(Date.now()), 30_000);
+		return () => clearInterval(timer);
+	}, []);
+
+	const startEdit = (msg: Message) => {
+		if (recording || audioUrl) return toast.info('Finish or discard the voice message first');
+		setEditing({ id: msg._id, original: msg.content, draft: editing ? editing.draft : newMessage });
+		setNewMessage(msg.content);
+		setTimeout(() => messageInputRef.current?.focus(), 0);
+	};
+
+	const cancelEdit = () => {
+		if (!editing) return;
+		setNewMessage(editing.draft);
+		setEditing(null);
+	};
+
+	const saveEdit = async () => {
+		const text = newMessage.trim();
+		if (!editing || savingEdit || !text) return;
+		if (text === editing.original.trim()) return cancelEdit(); // nothing changed: no "edited" mark
+		setSavingEdit(true);
+		try {
+			await editMessage(editing.id, text);
+			cancelEdit();
+		} catch (err) {
+			// e.g. the 15 minutes ran out: stay in edit mode so the text is not lost, Cancel is one click away
+			toast.error(err instanceof Error ? err.message : 'Could not edit the message');
+		} finally {
+			setSavingEdit(false);
+		}
+	};
+
 	const handleEnterSend = () => {
+		if (editing) return void saveEdit();
 		sendStagedFiles();
 		if (newMessage.trim()) {
 			send(newMessage);
@@ -282,9 +324,28 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div className={`group flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+									{canEditMessage(msg, user?._id ?? '', now) && (
+										<DropdownMenu>
+											<DropdownMenuTrigger asChild>
+												<button
+													type='button'
+													aria-label='Message options'
+													className='mr-1 flex h-7 w-7 shrink-0 items-center justify-center self-center rounded-full text-gray-400 hover:bg-gray-200 hover:text-gray-700 focus-visible:opacity-100 data-[state=open]:opacity-100 md:opacity-0 md:group-hover:opacity-100'
+												>
+													<ChevronDown className='h-4 w-4' />
+												</button>
+											</DropdownMenuTrigger>
+											<DropdownMenuContent side='bottom' align='end' className='w-36 rounded-xl border-gray-200 p-1.5 shadow-lg'>
+												<DropdownMenuItem onSelect={() => startEdit(msg)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'>
+													<MdEdit size={18} className='text-purple-600' />
+													Edit
+												</DropdownMenuItem>
+											</DropdownMenuContent>
+										</DropdownMenu>
+									)}
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${editing?.id === msg._id ? 'ring-2 ring-purple-400' : ''} ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
 										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
 									>
@@ -309,6 +370,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
 										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{msg.editedAt && <span className='italic'>edited</span>}
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
@@ -385,14 +447,32 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 						))}
 					</div>
 				)}
+				{editing && (
+					<div className='mb-2 flex items-center gap-2 rounded-xl border-l-4 border-purple-500 bg-purple-50 px-3 py-2'>
+						<MdEdit className='shrink-0 text-purple-600' size={16} />
+						<div className='min-w-0 flex-1'>
+							<p className='text-xs font-semibold text-purple-700'>Editing message</p>
+							<p className='truncate text-xs text-gray-600'>{editing.original}</p>
+						</div>
+						<Button variant='ghost' size='icon' type='button' aria-label='Cancel editing' title='Cancel editing (Esc)' onClick={cancelEdit} className='h-7 w-7 shrink-0 rounded-full text-gray-500'>
+							<MdClose size={18} />
+						</Button>
+					</div>
+				)}
 				<ChatComposer
 					textareaRef={messageInputRef}
-					placeholder='Type a message'
+					placeholder={editing ? 'Edit message' : 'Type a message'}
 					disabled={!partner}
 					value={newMessage}
 					onChange={(e) => {
 						setNewMessage(e.target.value);
-						if (e.target.value.trim()) notifyTyping();
+						if (e.target.value.trim() && !editing) notifyTyping();
+					}}
+					onKeyDown={(e) => {
+						if (e.key === 'Escape' && editing) {
+							e.preventDefault();
+							cancelEdit();
+						}
 					}}
 					onSend={handleEnterSend}
 					onPaste={handlePaste}
@@ -436,7 +516,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 						</>
 					}
 					action={
-						recording ? (
+						editing ? (
+							<Button type='button' aria-label='Save edit' title='Save edit' disabled={!newMessage.trim() || savingEdit} onClick={saveEdit} className={composerActionClass}>
+								<MdCheck />
+							</Button>
+						) : recording ? (
 							<Button type='button' aria-label='Send voice message' title='Send voice message' onClick={() => stopRecording(true)} className={composerActionClass}>
 								<MdSend className='ml-0.5' />
 							</Button>
