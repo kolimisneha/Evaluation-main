@@ -69,9 +69,10 @@ const setupSocket = (httpServer) => {
 			}
 		});
 
-		socket.on('editMessage', async (payload = {}, ack) => {
+		socket.on('editMessage', async (rawPayload, ack) => {
 			const reply = typeof ack === 'function' ? ack : () => {};
 			try {
+				const payload = rawPayload ?? {}; // a client may send null, which a default parameter would not catch
 				const content = String(payload.message ?? '').trim();
 				if (!content) return reply({ ok: false, error: 'Message is empty' });
 				if (content.length > MAX_LENGTH) return reply({ ok: false, error: `Message is too long (max ${MAX_LENGTH} characters)` });
